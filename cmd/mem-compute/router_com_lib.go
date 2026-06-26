@@ -25,9 +25,9 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -58,6 +58,8 @@ type RCSConfig struct {
 	TPM *TPM `yaml:"tpm"`
 	// Worker is compute_worker related config
 	Worker *WorkerConfig `yaml:"worker"`
+	// SecretShare is a local-only demo store for two-party secret sharing examples.
+	SecretShare *SecretShareConfig `yaml:"secret_share"`
 }
 
 type TPM struct {
@@ -138,16 +140,14 @@ func (s *RouterComService) generateHandler(w http.ResponseWriter, r *http.Reques
 
 	req = req.WithContext(ctx)
 
-	// TODO: reverse proxy
-
-	// for now create a hardcoded response
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header: http.Header{
-			"Content-Type": []string{"application/json"},
-		},
-		Body: io.NopCloser(strings.NewReader("hello world!")),
+	resp, err := s.forwardToLLM(ctx, req)
+	if err != nil {
+		otelutil.RecordError2(span, fmt.Errorf("failed to forward request to llm: %w", err))
+		httpfmt.BinaryServerError(w, r)
+		return
 	}
+	defer resp.Body.Close()
+
 	encapResp, encapRespMediaType, err := messages.EncapsulateResponse(opener, resp)
 	if err != nil {
 		otelutil.RecordError2(span, fmt.Errorf("failed to encapsulate response: %w", err))
@@ -164,6 +164,37 @@ func (s *RouterComService) generateHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	span.SetStatus(codes.Ok, "")
+}
+
+func (s *RouterComService) forwardToLLM(ctx context.Context, req *http.Request) (*http.Response, error) {
+	endpoint := s.config.Worker.LLMBaseURL
+	if endpoint == "" {
+		endpoint = "http://127.0.0.1:8000/v1/chat/completions"
+	}
+
+	targetURL, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("invalid llm endpoint %q: %w", endpoint, err)
+	}
+
+	outReq, err := http.NewRequestWithContext(ctx, req.Method, targetURL.String(), req.Body)
+	if err != nil {
+		return nil, err
+	}
+	outReq.Header = req.Header.Clone()
+	outReq.Header.Del("Host")
+
+	if apiKey := os.Getenv("QWEN_API_KEY"); apiKey != "" && outReq.Header.Get("Authorization") == "" {
+		outReq.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	timeout := s.config.Worker.Timeout
+	if timeout <= 0 {
+		timeout = 5 * time.Minute
+	}
+	httpClient := &http.Client{Timeout: timeout}
+
+	return httpClient.Do(outReq)
 }
 
 type RequestParams struct {
@@ -194,9 +225,16 @@ func (*RouterComService) requestParams(r *http.Request) (RequestParams, error) {
 	}
 
 	// check if credit amount and encap key looks right.
-	creditAmount, err := strconv.ParseInt(r.Header.Get(ahttp.NodeCreditAmountHeader), 10, 64)
-	if err != nil {
-		return RequestParams{}, errors.New("invalid credit amount")
+	creditStr := r.Header.Get(ahttp.NodeCreditAmountHeader)
+	var creditAmount int64
+	if creditStr != "" {
+		creditAmount, err = strconv.ParseInt(creditStr, 10, 64)
+		if err != nil {
+			return RequestParams{}, errors.New("invalid credit amount")
+		}
+	} else {
+		// Bypass validation if missing
+		creditAmount = 1
 	}
 
 	if creditAmount <= 0 {
@@ -378,6 +416,7 @@ func setupHandlers(s *RouterComService) {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /_health", httpfmt.JSONHealthCheck)
+	s.registerSecretShareHandlers(mux)
 	otelutil.ServeMuxHandleFunc(mux, "POST /", s.generateHandler)
 
 	s.handler = mux

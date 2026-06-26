@@ -86,3 +86,36 @@ you can run it just from the go.mod tool install with `go tool mage [cmd]`, or y
 `mage` will print a list of commands (see /magefiles/* for the source of the commands)
 
 To exercise the library in development, use `mage runMemServices` to run all the in-memory OpenPCC services. Then use `mage runClient` to make a test request into the system.
+
+For local protocol development without `reflex`, you can start the in-memory stack in the background:
+
+```bash
+./scripts/start-mem-services.sh start   # ports 3000,3100,3200,3500,3501,3600,3700
+./scripts/start-mem-services.sh status
+go run -tags=include_fake_attestation ./cmd/test-client
+```
+
+This path uses fake attestation and is not the real SEV-SNP/TPM compute node. For a real confidential VM node, build and run the `compute_boot`, `router_com`, and `compute_worker` binaries from the companion `confidentcompute` repo without the `include_fake_attestation` build tag.
+
+When using a real `confidentcompute` node with the local OpenPCC control plane, skip the fake `mem-compute` service:
+
+```bash
+OPENPCC_SKIP_MEM_COMPUTE=1 ./scripts/start-mem-services.sh start
+```
+
+To forward local dev requests to an OpenAI-compatible model server, start the model server first and export:
+
+```bash
+export QWEN_API_URL=http://127.0.0.1:8000/v1/chat/completions
+export QWEN_API_KEY=slf-qwen-api-key
+export QWEN_MODEL=Qwen3-0.6B-Q8_0.gguf
+```
+
+If `test-client` fails while fetching compute nodes with an OHTTP `400` on `/compute-manifests`, restart mem services so `mem-gateway` picks up a fresh key validity window, or bypass OHTTP for local debugging:
+
+```bash
+export OPENPCC_DISABLE_OHTTP=1
+go run -tags=include_fake_attestation ./cmd/test-client
+```
+
+Keep `QWEN_MODEL` in sync between `mem-compute` and `test-client` when overriding the default model. Do not start services twice on the same ports; run `./scripts/start-mem-services.sh stop` before a second start.

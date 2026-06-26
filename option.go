@@ -78,6 +78,14 @@ func WithRouterPing(enabled bool) Option {
 	}
 }
 
+func WithRemoteAttestation(serverURL, publicKeyHex string) Option {
+	return func(_ *Client, _ *scratch, config *Config) error {
+		config.AttestationServerURL = serverURL
+		config.AttestationServerPublicKeyHex = publicKeyHex
+		return nil
+	}
+}
+
 func WithCreditAmount(limit int64) Option {
 	return func(c *Client, _ *scratch, _ *Config) error {
 		c.params.CreditAmount = limit
@@ -133,6 +141,34 @@ func WithTransparencyEnvironment(environment string) Option {
 			return fmt.Errorf("invalid transparency environment: %s", environment)
 		}
 		config.TransparencyVerifier.Environment = transparency.Environment(environment)
+		return nil
+	}
+}
+
+func WithExperimentalAllowUnboundQEMUTPMAK(enabled bool) Option {
+	return func(_ *Client, _ *scratch, config *Config) error {
+		config.ExperimentalVerifier.AllowUnboundQEMUTPMAK = enabled
+		return nil
+	}
+}
+
+func WithExperimentalAllowMissingImageManifest(enabled bool) Option {
+	return func(_ *Client, _ *scratch, config *Config) error {
+		config.ExperimentalVerifier.AllowMissingImageManifest = enabled
+		return nil
+	}
+}
+
+func WithExperimentalAllowDisabledSecureBoot(enabled bool) Option {
+	return func(_ *Client, _ *scratch, config *Config) error {
+		config.ExperimentalVerifier.AllowDisabledSecureBoot = enabled
+		return nil
+	}
+}
+
+func WithExperimentalAllowMissingEventLog(enabled bool) Option {
+	return func(_ *Client, _ *scratch, config *Config) error {
+		config.ExperimentalVerifier.AllowMissingEventLog = enabled
 		return nil
 	}
 }

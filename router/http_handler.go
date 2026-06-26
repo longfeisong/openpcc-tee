@@ -76,35 +76,46 @@ func newComputeManifestsHandler(svc NodeService, paymentProcessor *anonpay.Proce
 		ctx, span := otelutil.Tracer.Start(r.Context(), "router.ComputeManifestsHandler")
 		defer span.End()
 
-		credit := &anonpay.BlindedCredit{}
-		err := credit.UnmarshalText([]byte(r.Header.Get(api.CreditHeader)))
-		if err != nil {
-			otelutil.RecordError2(span, fmt.Errorf("failed to unmarshal credit from text: %w", err))
-			httpfmt.BinaryBadRequest(w, r, fmt.Sprintf("invalid credit in %s header", api.CreditHeader))
-			return
+		creditText := r.Header.Get(api.CreditHeader)
+slog.Info("creditText received", "text", creditText)
+		var credit *anonpay.BlindedCredit
+		if creditText != "" {
+			credit = &anonpay.BlindedCredit{}
+			err := credit.UnmarshalText([]byte(creditText))
+			if err != nil {
+				otelutil.RecordError2(span, fmt.Errorf("failed to unmarshal credit from text: %w", err))
+				httpfmt.BinaryBadRequest(w, r, fmt.Sprintf("invalid credit in %s header: %v", api.CreditHeader, err))
+				return
+			}
+
+			if credit.Value() != ahttp.AttestationCurrencyValue {
+				slog.ErrorContext(ctx, "invalid credit value", "credit", credit)
+				httpfmt.BinaryBadRequest(w, r, "invalid credit value")
+				return
+			}
 		}
 
-		if credit.Value() != ahttp.AttestationCurrencyValue {
-			slog.ErrorContext(ctx, "invalid credit value", "credit", credit)
-			httpfmt.BinaryBadRequest(w, r, "invalid credit value")
-			return
-		}
-
-		// begin the transaction
-		tx, err := paymentProcessor.BeginTransaction(ctx, credit)
-		if err != nil {
-			otelutil.RecordError2(span, fmt.Errorf("failed to begin transaction: %w", err))
-			httpfmt.BinaryBadRequest(w, r, "unprocessable credit")
-			return
+		// begin the transaction (if credit is provided)
+		var tx *anonpay.Transaction
+		if credit != nil {
+			var err error
+			tx, err = paymentProcessor.BeginTransaction(ctx, credit)
+			if err != nil {
+				otelutil.RecordError2(span, fmt.Errorf("failed to begin transaction: %w", err))
+				httpfmt.BinaryBadRequest(w, r, "unprocessable credit")
+				return
+			}
 		}
 
 		// do the query and write the response.
 		queryHandler.ServeHTTP(w, r)
 
-		// always commit the transaction.
-		err = tx.Commit()
-		if err != nil {
-			otelutil.RecordError2(span, fmt.Errorf("failed to commit transaction: %w", err))
+		// always commit the transaction if there was one.
+		if tx != nil {
+			err := tx.Commit()
+			if err != nil {
+				otelutil.RecordError2(span, fmt.Errorf("failed to commit transaction: %w", err))
+			}
 		}
 	})
 }
@@ -174,9 +185,11 @@ func newProxyHandler(svc NodeService, paymentProcessor *anonpay.Processor) http.
 					res.Trailer.Del(api.RefundAmountHeader)
 					if val == "" {
 						// no refund, commit the transaction without unspend credits.
-						err := input.tx.Commit()
-						if err != nil {
-							return fmt.Errorf("failed to commit transaction: %w", err)
+						if input.tx != nil {
+							err := input.tx.Commit()
+							if err != nil {
+								return fmt.Errorf("failed to commit transaction: %w", err)
+							}
 						}
 						return nil
 					}
@@ -186,17 +199,19 @@ func newProxyHandler(svc NodeService, paymentProcessor *anonpay.Processor) http.
 					if err != nil {
 						return fmt.Errorf("failed to unmarshal currency value from header: %w", err)
 					}
-
-					refund, err := input.tx.CommitWithUnspend(value)
-					if err != nil {
-						return fmt.Errorf("failed to commit transaction with unspend credits: %w", err)
+					
+					if input.tx != nil {
+						refund, err := input.tx.CommitWithUnspend(value)
+						if err != nil {
+							return fmt.Errorf("failed to commit transaction with unspend credits: %w", err)
+						}
+						refundTxt, err := refund.MarshalText()
+						if err != nil {
+							return fmt.Errorf("failed to marshal refund to text: %w", err)
+						}
+						// now finally set the refund header we do want to provide to the client.
+						res.Trailer.Set(api.RefundHeader, string(refundTxt))
 					}
-					refundTxt, err := refund.MarshalText()
-					if err != nil {
-						return fmt.Errorf("failed to marshal refund to text: %w", err)
-					}
-					// now finally set the refund header we do want to provide to the client.
-					res.Trailer.Set(api.RefundHeader, string(refundTxt))
 					return nil
 				},
 			}
@@ -223,19 +238,25 @@ func newProxyHandler(svc NodeService, paymentProcessor *anonpay.Processor) http.
 			return
 		}
 
-		credit := &anonpay.BlindedCredit{}
-		err = credit.UnmarshalText([]byte(r.Header.Get(api.CreditHeader)))
-		if err != nil {
-			otelutil.RecordError2(span, fmt.Errorf("failed to unmarshal credit from text: %w", err))
-			httpfmt.BinaryBadRequest(w, r, fmt.Sprintf("invalid credit in %s header", api.CreditHeader))
-			return
-		}
+		creditText := r.Header.Get(api.CreditHeader)
+slog.Info("creditText received", "text", creditText)
+		var credit *anonpay.BlindedCredit
+		var amount int64
+		if creditText != "" {
+			credit = &anonpay.BlindedCredit{}
+			err = credit.UnmarshalText([]byte(creditText))
+			if err != nil {
+				otelutil.RecordError2(span, fmt.Errorf("failed to unmarshal credit from text: %w", err))
+				httpfmt.BinaryBadRequest(w, r, fmt.Sprintf("invalid credit in %s header: %v", api.CreditHeader, err))
+				return
+			}
 
-		amount, err := credit.Value().Amount()
-		if err != nil {
-			otelutil.RecordError2(span, fmt.Errorf("invalid credit value: %w", err))
-			httpfmt.BinaryBadRequest(w, r, "invalid credit value")
-			return
+			amount, err = credit.Value().Amount()
+			if err != nil {
+				otelutil.RecordError2(span, fmt.Errorf("invalid credit value: %w", err))
+				httpfmt.BinaryBadRequest(w, r, "invalid credit value")
+				return
+			}
 		}
 
 		// done in memory, so do this before beginning a transaction, which requires a network request to the credithole.
@@ -247,16 +268,26 @@ func newProxyHandler(svc NodeService, paymentProcessor *anonpay.Processor) http.
 			return
 		}
 
-		tx, err := paymentProcessor.BeginTransaction(ctx, credit)
-		if err != nil {
-			otelutil.RecordError2(span, fmt.Errorf("failed to begin transaction: %w", err))
-			httpfmt.BinaryBadRequest(w, r, "unprocessable credit")
-			return
+		var tx *anonpay.Transaction
+		if credit != nil {
+			tx, err = paymentProcessor.BeginTransaction(ctx, credit)
+			if err != nil {
+				otelutil.RecordError2(span, fmt.Errorf("failed to begin transaction: %w", err))
+				httpfmt.BinaryBadRequest(w, r, "unprocessable credit")
+				return
+			}
 		}
 
 		slog.Debug("routing request to candidate", "node_id", candidate.ID, "node_url", nodeURL)
+		
+		// Determine context to use (transaction context if it exists)
+		proxyCtx := ctx
+		if tx != nil {
+			proxyCtx = tx.Context()
+		}
+
 		// pass the values so we can use them in rewrite.
-		ctx = context.WithValue(tx.Context(), modifyResponseCtxKey, modifyResponseInput{
+		ctx = context.WithValue(proxyCtx, modifyResponseCtxKey, modifyResponseInput{
 			tx:           tx,
 			creditAmount: amount,
 			nodeURL:      nodeURL,
@@ -268,10 +299,12 @@ func newProxyHandler(svc NodeService, paymentProcessor *anonpay.Processor) http.
 		proxy.ServeHTTP(w, r.WithContext(ctx))
 
 		// safe to rollback even if the proxy already committed.
+                if tx != nil {
 		err = tx.Rollback()
-		if err != nil {
-			otelutil.RecordError2(span, fmt.Errorf("failed to roll back transaction: %w", err))
-		}
+			if err != nil {
+				otelutil.RecordError2(span, fmt.Errorf("failed to roll back transaction: %w", err))
+			}
+                }
 	})
 }
 

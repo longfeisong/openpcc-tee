@@ -16,10 +16,11 @@ package test
 
 import (
 	"context"
-	"errors"
 
 	"github.com/openpcc/ohttp"
+	"github.com/openpcc/openpcc/ahttp"
 	"github.com/openpcc/openpcc/anonpay"
+	"github.com/openpcc/openpcc/anonpay/currency"
 	authclient "github.com/openpcc/openpcc/auth/client"
 	"github.com/openpcc/openpcc/auth/credentialing"
 	"github.com/openpcc/openpcc/gateway"
@@ -45,7 +46,7 @@ func (m *FakeAuthClient) RemoteConfig() authclient.RemoteConfig {
 	return authclient.RemoteConfig{
 		RouterURL:               m.RouterURLFunc(),
 		BankURL:                 "",
-		OHTTPRelayURLs:          []string{"fake.relay.invalid"},
+		OHTTPRelayURLs:          []string{"http://localhost:3100"},
 		OHTTPKeyConfigs:         m.OHTTPKeyConfigs,
 		OHTTPKeyRotationPeriods: m.OHTTPKeyRotationPeriods,
 		IdentityPolicy:          idPolicy,
@@ -54,12 +55,16 @@ func (m *FakeAuthClient) RemoteConfig() authclient.RemoteConfig {
 
 //nolint:revive
 func (c *FakeAuthClient) GetAttestationToken(ctx context.Context) (*anonpay.BlindedCredit, error) {
-	return nil, errors.New("not implemented")
+	return anonpaytest.MustBlindCredit(ctx, ahttp.AttestationCurrencyValue), nil
 }
 
 //nolint:revive
 func (c *FakeAuthClient) GetCredit(ctx context.Context, amountNeeded int64) (*anonpay.BlindedCredit, error) {
-	return nil, errors.New("not implemented")
+	val, err := currency.Rounded(float64(amountNeeded), 1)
+	if err != nil {
+		return nil, err
+	}
+	return anonpaytest.MustBlindCredit(ctx, val), nil
 }
 
 //nolint:revive

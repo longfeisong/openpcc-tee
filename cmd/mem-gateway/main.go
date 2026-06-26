@@ -12,24 +12,16 @@ import (
 func main() {
 	fmt.Println("gateway")
 
-	keyActiveFrom, err := time.Parse(time.RFC3339, "2025-09-18T18:00:13.132674Z")
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
-	keyActiveUntil, err := time.Parse(time.RFC3339, "2026-03-18T18:00:13.132674Z")
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
-	}
-
+	// Keep key validity relative to process start so local dev does not break when
+	// hard-coded dates pass (must stay aligned with cmd/test-client rotation periods).
+	now := time.Now()
 	cfg := gateway.Config{
 		Keys: []gateway.Key{
 			{
 				ID:          1,
 				Seed:        "0f4eda2e6c806018fb1082a6b0d8dc30c3aee556b41ac47cda7db81a57985997",
-				ActiveFrom:  keyActiveFrom,
-				ActiveUntil: keyActiveUntil,
+				ActiveFrom:  now.Add(-time.Hour),
+				ActiveUntil: now.AddDate(1, 0, 0),
 			},
 		},
 		BankURL:   "http://localhost:3500",

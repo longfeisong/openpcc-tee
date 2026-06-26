@@ -1,0 +1,388 @@
+ssh -J jumper@cn.cslcqu.cn:6666 slf@192.168.1.105 -p 22  #公网连接 
+
+先输入跳板机密码 741Wem1qMX，再输入用户User的登录密码。
+
+登录密码：slf2025@cqu
+
+
+
+
+
+/workspace/qemu-snp/build/qemu-system-x86_64 \
+-enable-kvm \
+-machine q35,confidential-guest-support=sev0,memory-backend=ram1 \
+-cpu host,+x2apic \
+-object memory-backend-memfd,id=ram1,size=32G,share=on \
+-object sev-snp-guest,id=sev0,cbitpos=51,reduced-phys-bits=1,policy=0x30000 \
+-bios /workspace/tee/fw/opt/kata/share/ovmf/AMDSEV.fd \
+-drive file=/workspace/tee/images/ubuntu-24.04-sevvm01.qcow2,if=virtio,format=qcow2 \
+-netdev user,id=n1,hostfwd=tcp:127.0.0.1:2222-:22 \
+-device virtio-net-pci,netdev=n1 \
+-nographic
+
+/workspace/qemu-snp/build/qemu-system-x86_64 --version 正常输出 9.2.0
+
+aria2c -x 16 -s 16 --continue=true -o ubuntu-24.04-sevmm01.qcow2 \
+  https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img #多线程快速下载
+
+
+/workspace/tee/images/ubuntu-24.04-sevvm01.qcow2
+/workspace/tee/fw/opt/kata/share/kata-qemu-snp-experimental/ubuntu-snp.img
+pkill -9 -f qemu-system
+
+sudo apt install linux-modules-extra-$(uname -r)
+
+neofetch#查看服务器整体配置
+lscpu#查看服务器整体配置
+
+第一次在虚拟环境中ubuntu-24.04-sevmm01.qcow2 就要登陆账户密码如何处理？
+因为我还没有创建用户
+私钥：/workspace/tee/run/cloudinit/id_ed25519
+公钥：/workspace/tee/run/cloudinit/id_ed25519.pub
+seed：/workspace/tee/run/cloudinit/seed.iso
+
+
+所以说现在要通过密钥执行了
+scp -i /workspace/tee/run/cloudinit/id_ed25519 \
+  -P 2222 \
+  -r     \
+  -o StrictHostKeyChecking=no \
+  /workspace/project/confidentcompute \
+  ubuntu@127.0.0.1:/home/ubuntu/
+
+//docker里面的文件更新后同步到VM里面
+rsync -avz -e "ssh -i /workspace/tee/run/cloudinit/id_ed25519 -p 2222 -o StrictHostKeyChecking=no" \
+  /workspace/project/openpcc/ \
+  ubuntu@127.0.0.1:/home/ubuntu/openpcc/
+
+rsync -avz -e "ssh -i /workspace/tee/run/cloudinit/id_ed25519 -p 2222 -o StrictHostKeyChecking=no" \
+  /workspace/project/confidentcompute/ \
+  ubuntu@127.0.0.1:/home/ubuntu/confidentcompute/
+
+
+ssh -i /workspace/tee/run/cloudinit/id_ed25519 \
+  -p 2222 \
+  -o StrictHostKeyChecking=no \
+  ubuntu@127.0.0.1 \
+  "python3 /home/ubuntu/demo1/main.py"
+
+
+
+#没有/dev/sev-guest报错处理办法：
+root@c500e707e714:/workspace/tee/images# ssh -i /workspace/tee/run/cloudinit/id_ed25519 \
+  -p 2222 \
+  -o StrictHostKeyChecking=no \
+  ubuntu@127.0.0.1 \
+  "python3 /tmp/main.py"
+Traceback (most recent call last):
+  File "/tmp/main.py", line 43, in <module>
+    fd = os.open("/dev/sev-guest", os.O_RDWR)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/dev/sev-guest'
+
+
+# 1) 看内核版本
+uname -r
+
+# 2) 安装内核 extra 模块（通常 sev_guest 在这里面）
+sudo apt update
+sudo apt install -y linux-modules-extra-$(uname -r)
+
+# 3) 加载 sev guest 模块
+sudo modprobe sev_guest
+
+# 4) 验证设备是否出现
+ls -l /dev/sev-guest || true
+lsmod | grep -E '^sev_guest' || true
+
+
+
+下载速度很慢选择镜像解决：
+sudo sed -i 's|http://\(archive\|cn\).ubuntu.com|https://mirrors.aliyun.com|g' /etc/apt/sources.list
+sudo sed -i 's|http://security.ubuntu.com|https://mirrors.aliyun.com|g' /etc/apt/sources.list
+
+
+
+client.py如何运行？
+ssh -i /workspace/tee/run/cloudinit/id_ed25519 \
+  -p 2222 \
+  -o StrictHostKeyChecking=no \
+  ubuntu@127.0.0.1
+  然后
+  python3 /home/ubuntu/demo1/server/client.py
+  
+ssh -N -L 8000:127.0.0.1:8000 -J jumper@cn.cslcqu.cn:6666 slf@192.168.1.40 -p 22  # 通过跳板机转发A100的8000端口
+
+cat ~/.ssh/id_ed25519_a100.pub | ssh -J jumper@cps.cslcqu.cn:6666 -p 1083 slf@192.168.1.40 "umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys"
+ssh -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519_a100 -J jumper@cps.cslcqu.cn:6666 -p 1083 slf@192.168.1.40 "echo A100_OK && hostname"
+从 SEV-SNP VM 访问（推荐）
+第一终端开隧道，保持不退出
+ssh -N -o ExitOnForwardFailure=yes -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519_a100 -J jumper@cn.cslcqu.cn:6666 -p 1083 -L 8000:127.0.0.1:8000 slf@192.168.1.40
+
+第二终端在 VM 内请求
+curl -s http://127.0.0.1:8000/v1/models -H "Authorization: Bearer slf-qwen-api-key"
+
+
+
+bash /home/ubuntu/demo1/sh/A100.sh "你好，请介绍一下AMD SEV-SNP"
+
+
+启动本地 OpenAI 兼容服务
+~/llama.cpp/build/bin/llama-server -m ~/models/qwen/Qwen3-0.6B-Q8_0.gguf --host 0.0.0.0 --port 8000 --ctx-size 4096 --threads 16 --api-key slf-qwen-api-key --alias qwen3-0.6b
+调用qwen
+curl -s http://127.0.0.1:8000/v1/models -H "Authorization: Bearer slf-qwen-api-key"
+curl -s http://127.0.0.1:8000/v1/chat/completions   -H "Content-Type: application/json"   -H "Authorization: Bearer slf-qwen-api-key"   -d '{"model":"Qwen3-0.6B-Q8_0.gguf","messages":[{"role":"user","content":"你好docker exec -ti slf-env bash"}]，,"temperature":0.7}'
+curl --noproxy 127.0.0.1 -v http://127.0.0.1:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer slf-qwen-api-key" \
+  -d '{"model":"Qwen3-0.6B-Q8_0.gguf","messages":[{"role":"user","content":"你好请介绍一下自己"}],"temperature":0.7}'
+
+  
+. 启动本地服务（多终端）
+cd ~/openpcc
+go run ./cmd/mem-auth        # 3000
+go run ./cmd/mem-bank        # 3500
+go run ./cmd/mem-credithole  # 3501
+go run ./cmd/mem-gateway     # 3200
+go run ./cmd/mem-router      # 3600
+go run -tags=include_fake_attestation ./cmd/mem-compute  # 3700
+
+把 compute node 连接到 llama-server
+http://127.0.0.1:8000/v1/chat/completions
+
+
+openpcc + 本地 qwen 部署顺序
+
+1) 先启动本地 qwen OpenAI-compatible 服务
+export QWEN_API_URL=http://127.0.0.1:8000/v1/chat/completions
+export QWEN_MODEL=Qwen3-0.6B-Q8_0.gguf
+export QWEN_API_KEY=slf-qwen-api-key
+
+~/llama.cpp/build/bin/llama-server \
+  -m ~/models/qwen/Qwen3-0.6B-Q8_0.gguf \
+  --host 0.0.0.0 \
+  --port 8000 \
+  --ctx-size 4096 \
+  --threads 16 \
+  --api-key "$QWEN_API_KEY" \
+  --alias qwen3-0.6b
+
+2) 再启动 openpcc 相关服务
+cd ~/openpcc
+go run ./cmd/mem-auth
+go run ./cmd/mem-bank
+go run ./cmd/mem-credithole
+go run ./cmd/mem-gateway
+go run ./cmd/mem-router
+go run -tags=include_fake_attestation ./cmd/mem-compute
+
+3) 验证 qwen 是否可用
+curl -s http://127.0.0.1:8000/v1/models -H "Authorization: Bearer $QWEN_API_KEY"
+curl -s http://127.0.0.1:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $QWEN_API_KEY" \
+  -d '{"model":"Qwen3-0.6B-Q8_0.gguf","messages":[{"role":"user","content":"你好，请介绍一下 openpcc 的部署方式"}],"temperature":0.7}'
+
+4) 如果要让 openpcc 的客户端走这个模型
+python3 ~/project/demo1/server/client.py "你好，介绍一下 AMD SEV-SNP"
+
+# === sevvm01 一键流程（rsync 后按此执行）===
+# 1) 宿主机 rsync 到 VM（示例）
+# rsync -avz -e "ssh -i ... -p 2222" /path/to/openpcc/ ubuntu@127.0.0.1:/home/ubuntu/openpcc/
+# 2) VM 内：先 qwen(8000)，再 mem 服务，最后 test-client
+# export QWEN_API_URL=http://127.0.0.1:8000/v1/chat/completions QWEN_MODEL=Qwen3-0.6B-Q8_0.gguf QWEN_API_KEY=slf-qwen-api-key
+# ~/llama.cpp/build/bin/llama-server -m ~/models/qwen/Qwen3-0.6B-Q8_0.gguf --host 0.0.0.0 --port 8000 --api-key "$QWEN_API_KEY" &
+# cd ~/openpcc && ./scripts/start-mem-services.sh stop && ./scripts/start-mem-services.sh start
+# cd ~/openpcc && go run -tags=include_fake_attestation ./cmd/test-client
+# 若 OHTTP 仍 400：export OPENPCC_DISABLE_OHTTP=1 后再跑 test-client
+
+## openpcc和confidentcompute真实SEV-SNP节点联动
+不要用 openpcc/cmd/mem-compute 做最终机密节点；它是 fake attestation 的本地开发栈。
+真实节点使用 confidentcompute 的 compute_boot + router_com + compute_worker，并且不要加 -tags=include_fake_attestation。
+
+VM内预检查：
+ls -l /dev/sev-guest /dev/tpmrm0
+sudo test -r /sys/kernel/security/tpm0/binary_bios_measurements && echo EVENTLOG_OK
+sudo chgrp tss /dev/sev-guest
+sudo chmod 660 /dev/sev-guest
+test -r /dev/sev-guest && test -w /dev/sev-guest && echo SEV_GUEST_RW_OK
+
+终端 1 — Qwen3（你已经 OK）：
+
+cd ~/confidentcompute && ./scripts/deploy-qwen3.sh start
+
+终端 2 — OpenPCC控制面只启动到 router，不启动 mem-compute：
+
+cd ~/openpcc
+
+chmod +x ./scripts/start-mem-services.sh
+
+OPENPCC_SKIP_MEM_COMPUTE=1 ./scripts/start-mem-services.sh start
+
+./scripts/start-mem-services.sh status
+
+如果脚本仍会启动 3700 的 mem-compute，先手动停掉它，真实 compute 由 confidentcompute 提供。
+
+如果 VM 里还没有这个脚本，先把本地改过的代码同步过去：
+
+
+
+终端 3 — 构建真实 compute 节点：
+
+cd ~/confidentcompute
+mkdir -p ./bin
+go build -o ./bin/compute_worker ./cmd/compute_worker
+go build -o ./bin/router_com ./cmd/router_com
+go build -o ./bin/compute_boot ./cmd/compute_boot
+
+真实验证需要镜像sigstore bundle：
+export COMPUTE_IMAGE_SIGSTORE_BUNDLE="$(base64 -w0 /path/to/image.sigstore.bundle)"
+注意：/path/to/image.sigstore.bundle 必须是当前compute镜像对应的真实Sigstore bundle。
+~/openpcc/dev/sigstore-bundles/**/*.pb 是开发测试fixture，不能替代手动修改过的QEMU VM镜像bundle。
+当前B路线已经在 config.minimal.yaml 里开启实验开关：
+attestation.experimental_qemu_without_svsm: true
+attestation.experimental_allow_missing_image_bundle: true
+attestation.experimental_allow_missing_event_log: true
+这会使用普通QEMU /dev/sev-guest SEV-SNP report，并允许没有生产image Sigstore bundle。
+因为当前VM用 -kernel/-initrd 直启内核，没有GRUB测量；OpenPCC生产eventlog解析器会报 no GRUB measurements found。
+所以B路线跳过生产eventlog extraction，但仍保留 SEV-SNP report、TPM quote、REK/TPMT 验证。
+客户端也要显式开启实验验证开关：
+export OPENPCC_EXPERIMENTAL_QEMU_WITHOUT_SVSM=1
+export OPENPCC_EXPERIMENTAL_SKIP_IMAGE_MANIFEST=1
+export OPENPCC_EXPERIMENTAL_SKIP_EVENT_LOG=1
+如果客户端后续报 secure boot is not enabled，再额外开启：
+export OPENPCC_EXPERIMENTAL_ALLOW_DISABLED_SECURE_BOOT=1
+
+终端 4 — 先启动 router_com 等待 evidence：
+
+cd ~/confidentcompute
+./bin/router_com -config ./cmd/router_com/config.minimal.yaml
+
+终端 5 — 再启动 compute_boot 采集 SEV-SNP + TPM evidence：
+
+cd ~/confidentcompute
+./bin/compute_boot -config ./cmd/compute_boot/config.minimal.yaml
+
+终端 6 — 再跑真实验证 client：
+
+cd ~/openpcc
+
+go run ./cmd/test-client "你好，介绍一下 AMD SEV-SNP"
+
+## 官方Ubuntu SEV-SNP host栈路线
+目标：使用同一套官方 qemu-system-x86_64 + OVMF.amdsev.fd + swtpm，不再混用 /workspace/qemu-snp/build/qemu-system-x86_64。
+Ubuntu官方文档说明：Ubuntu 24.04 guest 支持 SEV-SNP，但 host侧 QEMU/OVMF 支持从 Ubuntu 25.04 后加入。
+
+在启动QEMU的容器/宿主 root@c500e707e714 中先查版本：
+
+cat /etc/os-release
+apt-cache policy qemu-system-x86 ovmf swtpm
+dpkg -l | grep -E 'qemu-system-x86|qemu-utils|ovmf|swtpm'
+
+如果还是 Ubuntu 24.04 noble，先只做能力探测：
+
+apt update
+apt install -y qemu-system-x86 ovmf swtpm swtpm-tools
+/usr/bin/qemu-system-x86_64 --version
+/usr/bin/qemu-system-x86_64 -object help | grep -E 'sev|snp' || true
+
+如果看不到 sev-snp-guest，说明当前24.04官方包不够，换 Ubuntu 25.04/25.10 的host/container再继续。
+如果能看到 sev-snp-guest，进入 Ubuntu 25.10 容器 slf-env-2510 后用下面的直启内核命令启动。
+
+注意：不要用 OVMF 直接从 qcow2 启动的旧命令：
+  -bios /usr/share/ovmf/OVMF.amdsev.fd
+  -drive file=/workspace/tee/images/ubuntu-24.04-sevvm01.qcow2,if=virtio,format=qcow2
+这个组合在当前镜像里会卡在 UEFI Boot0001/GRUB，导致 VM 起不来或 SSH 进不去。
+
+先确认内核和 initrd 已经从 VM /boot 拷贝出来：
+
+ls -lh /workspace/tee/run/boot/vmlinuz-6.8.0-124-generic \
+       /workspace/tee/run/boot/initrd.img-6.8.0-124-generic
+
+重要说明：
+rm -rf /workspace/tee/run/swtpm 不是每次启动都要执行。
+这个目录保存 swtpm 的 vTPM 状态，包括 persistent handles 和 NV index。
+如果每次都删，VM 里的 TPM 状态会被重置，之前 compute_boot 写入/持久化的 TPM 数据也会消失。
+推荐：平时只 pkill 旧进程，然后 mkdir -p 保留状态。
+只有在 TPM 状态坏了、想从干净 vTPM 重新开始、或出现 swtpm 状态冲突时，才执行 rm -rf。
+
+每次正常启动 VM 使用这一段：
+
+pkill -9 -f qemu-system || true
+pkill -9 -f swtpm || true
+mkdir -p /workspace/tee/run/swtpm
+
+swtpm socket \
+  --tpm2 \
+  --tpmstate dir=/workspace/tee/run/swtpm \
+  --ctrl type=unixio,path=/workspace/tee/run/swtpm/swtpm-sock \
+  --daemon
+
+/usr/bin/qemu-system-x86_64 \
+  -enable-kvm \
+  -machine q35,confidential-guest-support=sev0,memory-backend=ram1,vmport=off \
+  -cpu host,+x2apic \
+  -smp 16 \
+  -object memory-backend-memfd,id=ram1,size=32G,share=on \
+  -object sev-snp-guest,id=sev0,cbitpos=51,reduced-phys-bits=1,policy=0x30000,kernel-hashes=on \
+  -chardev socket,id=chrtpm,path=/workspace/tee/run/swtpm/swtpm-sock \
+  -tpmdev emulator,id=tpm0,chardev=chrtpm \
+  -device tpm-tis,tpmdev=tpm0 \
+  -bios /usr/share/ovmf/OVMF.amdsev.fd \
+  -drive if=none,id=osdisk,file=/workspace/tee/images/ubuntu-24.04-sevvm01.qcow2,format=qcow2 \
+  -device virtio-blk-pci,drive=osdisk,bootindex=1 \
+  -netdev user,id=n1,hostfwd=tcp:127.0.0.1:2222-:22 \
+  -device virtio-net-pci,netdev=n1 \
+  -kernel /workspace/tee/run/boot/vmlinuz-6.8.0-124-generic \
+  -initrd /workspace/tee/run/boot/initrd.img-6.8.0-124-generic \
+  -append "root=UUID=d77f6a25-e90f-4292-a85d-9bcc1cecf9e2 ro console=tty1 console=ttyS0" \
+  -nographic
+
+只有需要重置 vTPM 状态时，才先执行：
+
+pkill -9 -f qemu-system || true
+pkill -9 -f swtpm || true
+rm -rf /workspace/tee/run/swtpm
+mkdir -p /workspace/tee/run/swtpm
+
+等 30-60 秒后，在另一个终端进入同一个 Ubuntu 25.10 容器，SSH 进 VM：
+
+ssh -i /workspace/tee/run/cloudinit/id_ed25519 \
+  -p 2222 \
+  -o StrictHostKeyChecking=no \
+  ubuntu@127.0.0.1
+
+进VM后检查：
+
+sudo modprobe sev-guest || true
+ls -l /dev/sev-guest /dev/tpmrm0
+sudo ls -l /sys/firmware/acpi/tables/ | grep -E 'TPM2|TCPA|CCEL' || true
+sudo test -r /sys/kernel/security/tpm0/binary_bios_measurements && echo EVENTLOG_OK || echo EVENTLOG_MISSING
+sudo dmesg | grep -Ei 'SEV|SNP|TPM|TCG|event log' | tail -120
+
+运行 compute_boot 前的权限处理：
+
+# /dev/sev-guest 默认 root:root 0600，ubuntu 用户需要读写权限
+sudo chgrp tss /dev/sev-guest
+sudo chmod 660 /dev/sev-guest
+test -r /dev/sev-guest && echo SEV_READ_OK || echo SEV_NO_READ
+test -w /dev/sev-guest && echo SEV_WRITE_OK || echo SEV_NO_WRITE
+test -r /dev/tpmrm0 && echo TPMRM_READ_OK || echo TPMRM_NO_READ
+test -w /dev/tpmrm0 && echo TPMRM_WRITE_OK || echo TPMRM_NO_WRITE
+
+# 注意：binary_bios_measurements 通常只有 root 能读。
+# 前面 sudo test EVENTLOG_OK 只说明 root 能读，不代表 ubuntu 用户能读。
+# 所以 B 路线里 compute_boot 建议用 sudo 启动，避免 error opening event log。
+sudo test -r /sys/kernel/security/tpm0/binary_bios_measurements && echo EVENTLOG_ROOT_READ_OK
+
+启动 router_com（普通 ubuntu 用户即可）：
+
+cd ~/confidentcompute
+pkill -f './bin/router_com' || true
+rm -f /tmp/router.sock
+nohup ./bin/router_com -config ./cmd/router_com/config.minimal.yaml > /tmp/router_com.log 2>&1 &
+
+启动 compute_boot（用 sudo，因为要读 root-only event log）：
+
+cd ~/confidentcompute
+sudo ./bin/compute_boot -config ./cmd/compute_boot/config.minimal.yaml 2>&1 | tee /tmp/compute_boot.log

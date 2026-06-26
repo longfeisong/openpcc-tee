@@ -39,6 +39,15 @@ func (m *ComputeManifest) MarshalBinary() ([]byte, error) {
 	return proto.Marshal(m.MarshalProto())
 }
 
+func (m *ComputeManifest) UnmarshalBinary(b []byte) error {
+	pbm := &pb.ComputeManifest{}
+	err := proto.Unmarshal(b, pbm)
+	if err != nil {
+		return err
+	}
+	return m.UnmarshalProto(pbm)
+}
+
 func (m *ComputeManifest) MarshalProto() *pb.ComputeManifest {
 	pbm := &pb.ComputeManifest{}
 

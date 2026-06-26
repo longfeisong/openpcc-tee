@@ -30,6 +30,14 @@ type RouterComConfig struct {
 func main() {
 	fmt.Println("Computing")
 
+	nodeName := envDefault("OPENPCC_MEM_COMPUTE_NODE_NAME", "party-1")
+	port := envDefault("OPENPCC_MEM_COMPUTE_PORT", "3700")
+	routerBaseURL := envDefault("OPENPCC_MEM_COMPUTE_ROUTER_URL", "http://localhost:3600")
+	shareDir := os.Getenv("OPENPCC_MEM_COMPUTE_SHARE_DIR")
+	if shareDir == "" {
+		shareDir = "/tmp/openpcc-secret-shares/" + nodeName
+	}
+
 	tpmOperator := &TPMOperator{
 		childKeyHandle:          0x81000000,
 		primaryKeyHandle:        0x81010001,
@@ -64,16 +72,31 @@ func main() {
 		HTTP:      httpapp.DefaultStreamingConfig(),
 		RouterCom: DefaultConfig(),
 		RouterAgent: &agent.Config{
-			Tags:               []string{"test-model"},
-			NodeTargetURL:      "http://localhost:3700/generate",
-			NodeHealthcheckURL: "http://localhost:3700/_health",
+			Tags:               []string{"llm", "test-model"},
+			NodeTargetURL:      "http://localhost:" + port + "/generate",
+			NodeHealthcheckURL: "http://localhost:" + port + "/_health",
 			HeartbeatInterval:  1 * time.Minute,
-			RouterBaseURL:      "http://localhost:3600",
+			RouterBaseURL:      routerBaseURL,
 		},
 		Models: []string{"test-model"},
 	}
 
-	cfg.HTTP.Port = "3700"
+	cfg.HTTP.Port = port
+	cfg.RouterCom.Worker.LLMBaseURL = os.Getenv("QWEN_API_URL")
+	cfg.RouterCom.SecretShare = &SecretShareConfig{
+		NodeName:  nodeName,
+		Directory: shareDir,
+	}
+
+	// allow overriding models via QWEN_MODEL env var for local dev
+	if m := os.Getenv("QWEN_MODEL"); m != "" {
+		cfg.Models = []string{m}
+		cfg.RouterAgent.Tags = []string{"llm"}
+	} else {
+		// Ensure tags and models match what test-client defaults to when no env var is set
+		cfg.Models = []string{"Qwen3-0.6B-Q8_0.gguf"}
+		cfg.RouterAgent.Tags = []string{"llm"}
+	}
 
 	if len(cfg.Models) == 0 {
 		slog.Error("Invalid config: no models provided")
@@ -124,4 +147,12 @@ func main() {
 
 	// listen, decode, respond all in one go
 
+}
+
+func envDefault(name, fallback string) string {
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	return value
 }

@@ -16,22 +16,15 @@ package main
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/base64"
-	"encoding/pem"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/openpcc/openpcc/anonpay"
-	"github.com/openpcc/openpcc/anonpay/noncelocking"
-	noncelockinghttp "github.com/openpcc/openpcc/anonpay/noncelocking/httpapi"
 	"github.com/openpcc/openpcc/app"
 	"github.com/openpcc/openpcc/app/httpapp"
-	"github.com/openpcc/openpcc/internal/keys"
 	"github.com/openpcc/openpcc/internal/test/anonpaytest"
 	"github.com/openpcc/openpcc/otel/otelutil"
 	"github.com/openpcc/openpcc/router"
@@ -39,18 +32,9 @@ import (
 	"github.com/openpcc/openpcc/uuidv7"
 )
 
-type AnonpayConfig struct {
-	// CreditholeURL is the URL for our CreditHole server
-	CreditholeURL string `yaml:"credithole_url"`
-	// CurrencyKey is a base64 pem encoded private key used for minting new currency
-	CurrencyKey string `yaml:"currency_key"`
-}
-
 type Config struct {
 	// HTTP is HTTP serving config
 	HTTP *httpapp.Config `yaml:"http"`
-	// Anonpay configured anonymous payments related services.
-	Anonpay AnonpayConfig `yaml:"anonpay"`
 	// Healthchecker is config for checking on the health of compute nodes
 	Healthchecker *health.CheckerConfig `yaml:"healthchecker"`
 	// HealthGrader is config for interpreting a history of health checks
@@ -75,13 +59,6 @@ func run(ctx context.Context) int {
 	}
 	defer shutdown(context.Background())
 
-	derBytes := x509.MarshalPKCS1PrivateKey(anonpaytest.CurrencyKey())
-
-	pemBlock := &pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: derBytes,
-	}
-
 	// start with default config and override by loading from
 	// YAML file and/or environment.
 	httpConfig := httpapp.DefaultStreamingConfig()
@@ -91,10 +68,6 @@ func run(ctx context.Context) int {
 		Healthchecker:   health.DefaultCheckerConfig(),
 		HealthGrader:    health.DefaultGraderConfig(),
 		CleanupInterval: time.Second * 30,
-		Anonpay: AnonpayConfig{
-			CreditholeURL: "http://localhost:3501",
-			CurrencyKey:   base64.StdEncoding.EncodeToString(pem.EncodeToMemory(pemBlock)),
-		},
 	}
 
 	cfg.Healthchecker.Interval = 2 * time.Second
@@ -115,28 +88,9 @@ func run(ctx context.Context) int {
 
 	rtr := router.New(rtrID, router.GradedNodeEvaluator(grader, cfg.CleanupInterval))
 
-	currencyPrivateKey, err := keys.ParseX509PKCS1PrivateKeyFromBase64PEM(cfg.Anonpay.CurrencyKey)
-	if err != nil {
-		slog.Error("failed to parse currency key", "error", err)
-		return 1
-	}
-
-	issuer, err := anonpay.NewIssuer(currencyPrivateKey)
-	if err != nil {
-		slog.Error("failed to create anonpay issuer", "error", err)
-		return 1
-	}
-
-	httpClient := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: otelutil.NewTransport(http.DefaultTransport),
-	}
-
-	creditholeClient := noncelockinghttp.NewClient(httpClient, cfg.Anonpay.CreditholeURL)
-	noncelocker := noncelocking.FromTicketLocker(creditholeClient)
-
-	transactor := anonpay.NewProcessor(issuer, noncelocker)
-	httpHandler, err := router.NewHTTPHandler(rtr, transactor)
+	// Local dev uses the same test issuer + in-memory nonce locker as router tests.
+	paymentProcessor := anonpay.NewProcessor(anonpaytest.MustNewIssuer(), &anonpaytest.NoopNonceLocker{})
+	httpHandler, err := router.NewHTTPHandler(rtr, paymentProcessor)
 	if err != nil {
 		slog.Error("failed to create router http handler", "error", err)
 		return 1

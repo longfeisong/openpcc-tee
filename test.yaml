@@ -1,0 +1,2 @@
+router_base_url: http://localhost:3600
+    - model=Qwen3-0.6B-Q8_0.gguf
