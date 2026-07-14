@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/openpcc/openpcc/ahttp"
-	"github.com/openpcc/openpcc/attestation/verify"
 	"github.com/openpcc/openpcc/auth/credentialing"
 	rtrpb "github.com/openpcc/openpcc/gen/protos/router"
 	"github.com/openpcc/openpcc/httpfmt"
@@ -42,7 +41,7 @@ import (
 type simpleNodeFinder struct {
 	httpClient    *http.Client
 	authClient    AuthClient
-	verifier      verify.Verifier
+	verifier      computeManifestVerifier
 	routerBaseURL string
 }
 
@@ -113,7 +112,7 @@ func (f *simpleNodeFinder) FindVerifiedNodes(ctx context.Context, maxNodes int, 
 			continue
 		}
 
-		data, err := f.verifier.VerifyComputeNode(ctx, manifest.Evidence)
+		data, err := f.verifier.VerifyComputeManifest(ctx, manifest)
 		if err != nil {
 			slog.ErrorContext(ctx, "failed to verify evidence for compute node", "node_id", item.GetId(), "error", err)
 			continue

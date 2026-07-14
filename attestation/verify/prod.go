@@ -26,19 +26,61 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/go-tpm/tpm2"
 	ev "github.com/openpcc/openpcc/attestation/evidence"
+	cstpm "github.com/openpcc/openpcc/tpm"
 	tpmhpke "github.com/openpcc/openpcc/tpm/hpke"
 	"github.com/openpcc/openpcc/transparency"
+	"github.com/openpcc/openpcc/transparency/statements"
 )
 
 type ConfidentSecurityVerifier struct {
 	transparencyVerifier       TransparencyVerifier
 	transparencyIdentityPolicy transparency.IdentityPolicy
+	allowUnboundQEMUTPMAK      bool
+	allowMissingImageManifest  bool
+	allowDisabledSecureBoot    bool
+	allowMissingEventLog       bool
+}
+
+type ConfidentSecurityVerifierConfig struct {
+	// AllowUnboundQEMUTPMAK accepts an AK TPMT public evidence piece with a
+	// regular SEV-SNP report when no SVSM extended report is present.
+	//
+	// This is only intended for hand-built QEMU research VMs. It verifies the
+	// SEV-SNP report and TPM quote, but does not prove the TPM AK came from an
+	// SVSM services manifest.
+	AllowUnboundQEMUTPMAK bool
+	// AllowMissingImageManifest permits verification without a signed image
+	// manifest bundle. Event log PCR replay is still checked, but kernel
+	// command-line matching against the signed image manifest is skipped.
+	AllowMissingImageManifest bool
+	// AllowDisabledSecureBoot permits event-log PCR replay when firmware
+	// reports Secure Boot as disabled.
+	AllowDisabledSecureBoot bool
+	// AllowMissingEventLog permits direct-kernel QEMU research VMs to proceed
+	// without event-log evidence.
+	AllowMissingEventLog bool
 }
 
 func NewConfidentSecurityVerifier(transparencyVerifier TransparencyVerifier, transparencyIdentityPolicy transparency.IdentityPolicy) *ConfidentSecurityVerifier {
+	return NewConfidentSecurityVerifierWithConfig(
+		transparencyVerifier,
+		transparencyIdentityPolicy,
+		ConfidentSecurityVerifierConfig{},
+	)
+}
+
+func NewConfidentSecurityVerifierWithConfig(
+	transparencyVerifier TransparencyVerifier,
+	transparencyIdentityPolicy transparency.IdentityPolicy,
+	cfg ConfidentSecurityVerifierConfig,
+) *ConfidentSecurityVerifier {
 	return &ConfidentSecurityVerifier{
 		transparencyVerifier:       transparencyVerifier,
 		transparencyIdentityPolicy: transparencyIdentityPolicy,
+		allowUnboundQEMUTPMAK:      cfg.AllowUnboundQEMUTPMAK,
+		allowMissingImageManifest:  cfg.AllowMissingImageManifest,
+		allowDisabledSecureBoot:    cfg.AllowDisabledSecureBoot,
+		allowMissingEventLog:       cfg.AllowMissingEventLog,
 	}
 }
 
@@ -220,20 +262,25 @@ func (v *ConfidentSecurityVerifier) VerifyComputeNode(ctx context.Context, evide
 		}
 		akPubKey = azureAKPubKey
 	} else if akTPMTPublicEvidence != nil && azureAKCertificateEvidence == nil && gceAKIntermediateCertificateEvidence == nil {
-		// if we have an evidence piece containing the TPMT public of the AK,
-		// we need the SEV-SNP extended report to verify it
-		if sevSnpExtendedTeeEvidence == nil {
+		if sevSnpExtendedTeeEvidence != nil {
+			// compare attestation key TPMTPublic evidence with report data:
+			// make sure the data in the GUID table entry for vTPM matches the TPMTPublic and
+			// set akPubKey to TPMTPublic.Unique
+			bareMetalAKPubKey, err := BareMetalSEVSNPAKPub(ctx, sevSnpExtendedTeeEvidence, akTPMTPublicEvidence)
+			if err != nil {
+				return nil, fmt.Errorf("failed to derive public key from extended SEVSNP report: %w", err)
+			}
+			akPubKey = bareMetalAKPubKey
+		} else if v.allowUnboundQEMUTPMAK && sevSnpTeeEvidence != nil {
+			slog.Warn("accepting unbound QEMU TPM AK in experimental mode")
+			unboundAKPubKey, err := UnboundQEMUAKPub(akTPMTPublicEvidence)
+			if err != nil {
+				return nil, fmt.Errorf("failed to derive public key from unbound QEMU AK TPMT public: %w", err)
+			}
+			akPubKey = unboundAKPubKey
+		} else {
 			return nil, errors.New("insufficient evidence for TPM attestation key provided")
 		}
-
-		// compare attestation key TPMTPublic evidence with report data:
-		// make sure the data in the GUID table entry for vTPM matches the TPMTPublic and
-		// set akPubKey to TPMTPublic.Unique
-		bareMetalAKPubKey, err := BareMetalSEVSNPAKPub(ctx, sevSnpExtendedTeeEvidence, akTPMTPublicEvidence)
-		if err != nil {
-			return nil, fmt.Errorf("failed to derive public key from extended SEVSNP report: %w", err)
-		}
-		akPubKey = bareMetalAKPubKey
 	} else {
 		return nil, errors.New("insufficient evidence for TPM attestation key provided")
 	}
@@ -333,24 +380,35 @@ func (v *ConfidentSecurityVerifier) VerifyComputeNode(ctx context.Context, evide
 
 	// Step 6: Verify the image sigstore bundle
 	imageSigstoreBundle := maybeGetEvidencePieceFromList(ev.ImageSigstoreBundle, evidence)
-	if imageSigstoreBundle == nil {
+	if imageSigstoreBundle == nil && !v.allowMissingImageManifest {
 		return nil, errors.New("no image sigstore bundle provided")
 	}
 
-	imageManifest, err := ImageSigstoreBundle(
-		ctx,
-		imageSigstoreBundle,
-		v.transparencyVerifier,
-		v.transparencyIdentityPolicy,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to validate image sigstore bundle: %w", err)
+	var imageManifest *statements.ImageManifest
+	if imageSigstoreBundle != nil {
+		imageManifest, err = ImageSigstoreBundle(
+			ctx,
+			imageSigstoreBundle,
+			v.transparencyVerifier,
+			v.transparencyIdentityPolicy,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to validate image sigstore bundle: %w", err)
+		}
+	} else {
+		slog.Warn("skipping signed image manifest verification in experimental mode")
 	}
 
 	// Step 7: Verify the eventlog
 	eventLog := maybeGetEvidencePieceFromList(ev.EventLog, evidence)
 
-	err = EventLog(ctx, akPubKey, validatedPCRValues.ToMRs(), eventLog, imageManifest)
+	if eventLog == nil && v.allowMissingEventLog {
+		slog.Warn("skipping event log verification in experimental mode")
+	} else if imageManifest == nil {
+		err = EventLogPCRsOnly(ctx, akPubKey, validatedPCRValues.ToMRs(), eventLog, v.allowDisabledSecureBoot)
+	} else {
+		err = EventLog(ctx, akPubKey, validatedPCRValues.ToMRs(), eventLog, imageManifest)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to validate event log: %w", err)
 	}
@@ -385,4 +443,27 @@ func (v *ConfidentSecurityVerifier) VerifyComputeNode(ctx context.Context, evide
 		AEAD:      hpke.AEAD_AES128GCM,
 		PublicKey: nodePubKeyB,
 	}, nil
+}
+
+func UnboundQEMUAKPub(signedEvidencePiece *ev.SignedEvidencePiece) (*rsa.PublicKey, error) {
+	if signedEvidencePiece == nil {
+		return nil, errors.New("no AK TPMT public evidence provided")
+	}
+
+	tpmtPublic, err := tpm2.Unmarshal[tpm2.TPMTPublic](signedEvidencePiece.Data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to unmarshal AK TPMT public: %w", err)
+	}
+
+	akPublicKey, err := cstpm.Pub(tpmtPublic)
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert AK TPMT public key: %w", err)
+	}
+
+	akPublicKeyRSA, ok := akPublicKey.(*rsa.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("expected AK to be an RSA key, got %T", akPublicKey)
+	}
+
+	return akPublicKeyRSA, nil
 }

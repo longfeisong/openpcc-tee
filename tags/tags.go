@@ -17,6 +17,7 @@ package tags
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -80,6 +81,7 @@ func (t Tags) Slice() []string {
 	for tag := range t {
 		tags = append(tags, tag)
 	}
+	sort.Strings(tags)
 	return tags
 }
 

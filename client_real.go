@@ -29,5 +29,14 @@ func newVerifier(
 	//nolint
 	cfg.build = buildConfig{} // can't seem to add nolint line above buildConfig. Assign to make linters happy.
 	// Note: make sure any changes here are mirrored in `client_fake.go`.
-	return verify.NewConfidentSecurityVerifier(transparencyVerifier, *cfg.TransparencyIdentityPolicy)
+	return verify.NewConfidentSecurityVerifierWithConfig(
+		transparencyVerifier,
+		*cfg.TransparencyIdentityPolicy,
+		verify.ConfidentSecurityVerifierConfig{
+			AllowUnboundQEMUTPMAK:     cfg.ExperimentalVerifier.AllowUnboundQEMUTPMAK,
+			AllowMissingImageManifest: cfg.ExperimentalVerifier.AllowMissingImageManifest,
+			AllowDisabledSecureBoot:   cfg.ExperimentalVerifier.AllowDisabledSecureBoot,
+			AllowMissingEventLog:      cfg.ExperimentalVerifier.AllowMissingEventLog,
+		},
+	)
 }

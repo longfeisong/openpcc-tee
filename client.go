@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,7 @@ import (
 	"github.com/openpcc/openpcc/anonpay/banking/httpapi"
 	"github.com/openpcc/openpcc/anonpay/currency"
 	"github.com/openpcc/openpcc/anonpay/wallet"
+	"github.com/openpcc/openpcc/attestation/remote"
 	authclient "github.com/openpcc/openpcc/auth/client"
 	"github.com/openpcc/openpcc/auth/credentialing"
 	"github.com/openpcc/openpcc/chunk"
@@ -100,6 +102,7 @@ type Client struct {
 	params                    RequestParams
 	requestParamsFunc         RequestParamsFunc
 	wallet                    Wallet
+	paymentsDisabled          bool
 	walletCloseTimeout        time.Duration
 	nodeFinder                VerifiedNodeFinder
 	routerURL                 string
@@ -210,6 +213,7 @@ func NewFromConfig(ctx context.Context, cfg Config, opts ...Option) (*Client, er
 		// httpClient is the non-anonimized http client.
 		nonAnonHTTPClient:  DefaultNonAnonHTTPClient,
 		walletCloseTimeout: cfg.WalletCloseTimeout,
+		paymentsDisabled:   cfg.DisablePayments,
 	}
 
 	// temporary scratch for things we need during configuration/initialization
@@ -346,7 +350,7 @@ func NewFromConfig(ctx context.Context, cfg Config, opts ...Option) (*Client, er
 		}
 	}
 
-	if c.wallet == nil {
+	if c.wallet == nil && !c.paymentsDisabled {
 		// no payment method provided, set up the default wallet using depCfg.
 		authClient, err := makeAuthClient()
 		if err != nil {
@@ -389,10 +393,26 @@ func NewFromConfig(ctx context.Context, cfg Config, opts ...Option) (*Client, er
 			return nil, err
 		}
 
-		// `newVerifier` uses a different implementation depending on the fake_attestation build tag.
-		// This build tag is only intended for local development as we can't attest a local machine.
-		// For all other environments real attestation is used.
-		nodeVerifier := newVerifier(cfg, c.transparencyVerifier)
+		var nodeVerifier computeManifestVerifier
+		if cfg.AttestationServerURL != "" {
+			publicKeyHex := cfg.AttestationServerPublicKeyHex
+			if publicKeyHex == "" {
+				slog.Warn("using insecure dev attestation public key; configure AttestationServerPublicKeyHex for production", "public_key_hex", remote.DevPublicKeyHex())
+				publicKeyHex = remote.DevPublicKeyHex()
+			}
+			publicKey, err := hex.DecodeString(publicKeyHex)
+			if err != nil {
+				return nil, fmt.Errorf("failed to decode attestation server public key hex: %w", err)
+			}
+			nodeVerifier = newRemoteComputeManifestVerifier(c.nonAnonHTTPClient, cfg.AttestationServerURL, publicKey)
+		} else {
+			// `newVerifier` uses a different implementation depending on the fake_attestation build tag.
+			// This build tag is only intended for local development as we can't attest a local machine.
+			// For all other environments real attestation is used.
+			nodeVerifier = &localComputeManifestVerifier{
+				verifier: newVerifier(cfg, c.transparencyVerifier),
+			}
+		}
 
 		simpleNodeFinder := &simpleNodeFinder{
 			httpClient:    c.anonHTTPClient,
@@ -411,6 +431,9 @@ func NewFromConfig(ctx context.Context, cfg Config, opts ...Option) (*Client, er
 
 // WalletStatus returns the status of the wallet.
 func (c *Client) WalletStatus() wallet.Status {
+	if c.wallet == nil {
+		return wallet.Status{}
+	}
 	return c.wallet.Status()
 }
 
@@ -452,6 +475,14 @@ func (c *Client) SetDefaultCreditAmountPerRequest(limit int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.wallet == nil {
+		err := c.validateCreditAmount(limit)
+		if err != nil {
+			return err
+		}
+		c.params.CreditAmount = limit
+		return nil
+	}
 	return c.setDefaultCreditAmountPerRequestUnsafe(limit)
 }
 
@@ -671,7 +702,7 @@ func (c *Client) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	defer func() {
 		// cancel payment if we return due to an error.
-		if err != nil {
+		if err != nil && payment != nil {
 			err = errors.Join(err, payment.Cancel())
 		}
 	}()
@@ -757,10 +788,13 @@ func (c *Client) doRouterRequest(payment wallet.Payment, nodes []VerifiedNode, r
 		return nil, fmt.Errorf("failed to marshal compute request info to text: %w", err)
 	}
 
-	// Prepare the credit header
-	creditHeader, err := encodeCreditHeader(payment.Credit())
-	if err != nil {
-		return nil, err
+	var creditHeader string
+	if payment != nil {
+		// Prepare the credit header
+		creditHeader, err = encodeCreditHeader(payment.Credit())
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Create the router request.
@@ -777,11 +811,17 @@ func (c *Client) doRouterRequest(payment wallet.Payment, nodes []VerifiedNode, r
 	// Set routing and credit headers
 	routerReq.Header.Set("Content-Type", reqMediaType)
 	routerReq.Header.Set(api.RoutingInfoHeader, string(routingInfo))
-	routerReq.Header.Set(ahttp.CreditHeader, creditHeader)
+	if payment != nil {
+		routerReq.Header.Set(ahttp.CreditHeader, creditHeader)
+	}
 	if confsecPing != "" {
 		routerReq.Header.Set("X-Confsec-Ping", confsecPing)
 	}
-	slog.InfoContext(ctx, "making request with credit", "value", payment.Credit().Value)
+	if payment != nil {
+		slog.InfoContext(ctx, "making request with credit", "value", payment.Credit().Value)
+	} else {
+		slog.InfoContext(ctx, "making request without payment")
+	}
 
 	// Send the request to the router.
 	routerResp, err := c.anonHTTPClient.Do(routerReq)
@@ -796,23 +836,22 @@ func (c *Client) doRouterRequest(payment wallet.Payment, nodes []VerifiedNode, r
 		}
 	}
 
-	// the router response contains the refund as a trailer, refundReader
-	// will process the refund when it encounters io.EOF or is closed.
-	routerResp.Body = &refundReader{
-		ctx:      r.Context(),
-		body:     routerResp.Body,
-		trailer:  routerResp.Trailer,
-		refunded: false,
-		payment:  payment,
+	if payment != nil {
+		// the router response contains the refund as a trailer, refundReader
+		// will process the refund when it encounters io.EOF or is closed.
+		routerResp.Body = &refundReader{
+			ctx:      r.Context(),
+			body:     routerResp.Body,
+			trailer:  routerResp.Trailer,
+			refunded: false,
+			payment:  payment,
+		}
 	}
 
 	defer func() {
 		// if we encounter an error after this point we need to make sure
 		// to close the body on the routerResp as the body won't be returned
 		// to the caller.
-		//
-		// Since at this point the routerResp.Body is a refundReader, the Close
-		// call will take care of handling any refunds.
 		if err != nil {
 			closeErr := routerResp.Body.Close()
 			if closeErr != nil {
@@ -962,7 +1001,10 @@ func (b *decapRespBody) Close() error {
 func (c *Client) Close(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, c.walletCloseTimeout)
 	defer cancel()
-	pmErr := c.wallet.Close(ctx)
+	var pmErr error
+	if c.wallet != nil {
+		pmErr = c.wallet.Close(ctx)
+	}
 
 	fErr := c.nodeFinder.Close()
 	return errors.Join(pmErr, fErr)
@@ -975,6 +1017,15 @@ func (c *Client) requestResources(reqCtx context.Context, p RequestParams) (wall
 	nodeTags, err := tags.FromSlice(p.NodeTags)
 	if err != nil {
 		return nil, nil, otelutil.Errorf(span, "invalid tags: %w", err)
+	}
+
+	if c.paymentsDisabled || c.wallet == nil {
+		nodes, err := c.nodeFinder.FindVerifiedNodes(reqCtx, c.maxCandidateNodes, nodeTags)
+		if err != nil {
+			return nil, nil, otelutil.RecordError(span, err)
+		}
+		span.SetStatus(codes.Ok, "")
+		return nil, nodes, nil
 	}
 
 	ctx, cancel := context.WithCancel(reqCtx)

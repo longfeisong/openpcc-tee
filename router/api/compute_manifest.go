@@ -17,6 +17,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/google/uuid"
 	ev "github.com/openpcc/openpcc/attestation/evidence"
@@ -30,13 +31,23 @@ import (
 // nodes to fullfil requests. A ComputeManifest is unique to a
 // single boot-shutdown cycle of a compute node.
 type ComputeManifest struct {
-	ID       uuid.UUID
-	Tags     tags.Tags
-	Evidence ev.SignedEvidenceList
+	ID               uuid.UUID
+	Tags             tags.Tags
+	TwoPartyEndpoint string
+	Evidence         ev.SignedEvidenceList
 }
 
 func (m *ComputeManifest) MarshalBinary() ([]byte, error) {
 	return proto.Marshal(m.MarshalProto())
+}
+
+func (m *ComputeManifest) UnmarshalBinary(b []byte) error {
+	pbm := &pb.ComputeManifest{}
+	err := proto.Unmarshal(b, pbm)
+	if err != nil {
+		return err
+	}
+	return m.UnmarshalProto(pbm)
 }
 
 func (m *ComputeManifest) MarshalProto() *pb.ComputeManifest {
@@ -44,9 +55,21 @@ func (m *ComputeManifest) MarshalProto() *pb.ComputeManifest {
 
 	pbm.SetId(m.ID.String())
 	pbm.SetEvidence(m.Evidence.MarshalProto())
-	pbm.SetTags(m.Tags.Slice())
+	pbm.SetTags(m.WireTags().Slice())
 
 	return pbm
+}
+
+func (m ComputeManifest) WireTags() tags.Tags {
+	wireTags := maps.Clone(m.Tags)
+	if wireTags == nil {
+		wireTags = tags.Tags{}
+	}
+	if err := AddTwoPartyEndpointTag(wireTags, m.TwoPartyEndpoint); err != nil {
+		// Keep this helper usable by infallible marshaling/signing paths.
+		wireTags.AddTag(TwoPartyEndpointTag(m.TwoPartyEndpoint))
+	}
+	return wireTags
 }
 
 func (m *ComputeManifest) UnmarshalProto(pbm *pb.ComputeManifest) error {
@@ -64,6 +87,11 @@ func (m *ComputeManifest) UnmarshalProto(pbm *pb.ComputeManifest) error {
 		return errors.New("requires at least one tag, got none")
 	}
 
+	twoPartyEndpoint, err := ExtractTwoPartyEndpoint(tagslist)
+	if err != nil {
+		return err
+	}
+
 	var evidence ev.SignedEvidenceList
 	err = evidence.UnmarshalProto(pbm.GetEvidence())
 	if err != nil {
@@ -72,6 +100,7 @@ func (m *ComputeManifest) UnmarshalProto(pbm *pb.ComputeManifest) error {
 
 	m.ID = id
 	m.Tags = tagslist
+	m.TwoPartyEndpoint = twoPartyEndpoint
 	m.Evidence = evidence
 
 	return nil

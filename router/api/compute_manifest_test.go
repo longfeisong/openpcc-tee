@@ -58,6 +58,23 @@ func TestComputeManifestMarshalUnmarshalProto(t *testing.T) {
 		require.Equal(t, want, got)
 	})
 
+	t.Run("ok, two-party endpoint tag", func(t *testing.T) {
+		pbm := &pb.ComputeManifest{}
+		pbm.SetId(uuidv7.MustParse("01954bd0-da22-7aed-858a-7da965fcee3f").String())
+		pbm.SetTags([]string{"llm", "model=llama3.2:1b", "twopc-endpoint=http://localhost:3700"})
+
+		evidence := newEvidenceList()
+		pbm.SetEvidence(evidence.MarshalProto())
+
+		got := &api.ComputeManifest{}
+		err := got.UnmarshalProto(pbm)
+		require.NoError(t, err)
+		require.Equal(t, "http://localhost:3700", got.TwoPartyEndpoint)
+
+		pbm = got.MarshalProto()
+		require.Contains(t, pbm.GetTags(), "twopc-endpoint=http://localhost:3700")
+	})
+
 	failTests := map[string]func(*pb.ComputeManifest){
 		"fail, invalid UUID": func(cn *pb.ComputeManifest) {
 			cn.SetId("test")

@@ -17,12 +17,14 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"time"
 
 	"github.com/google/uuid"
 	ev "github.com/openpcc/openpcc/attestation/evidence"
 	pb "github.com/openpcc/openpcc/gen/protos/router/agent"
+	"github.com/openpcc/openpcc/router/api"
 	"github.com/openpcc/openpcc/tags"
 	"github.com/openpcc/openpcc/uuidv7"
 	"google.golang.org/protobuf/proto"
@@ -108,18 +110,26 @@ func (e *NodeEvent) UnmarshalBinary(b []byte) error {
 }
 
 type RoutingInfo struct {
-	URL            url.URL
-	HealthcheckURL url.URL
-	Tags           tags.Tags
-	Evidence       ev.SignedEvidenceList
+	URL              url.URL
+	HealthcheckURL   url.URL
+	TwoPartyEndpoint string
+	Tags             tags.Tags
+	Evidence         ev.SignedEvidenceList
 }
 
 func (r *RoutingInfo) MarshalProto() *pb.RoutingInfo {
 	pbr := &pb.RoutingInfo{}
+	wireTags := maps.Clone(r.Tags)
+	if wireTags == nil {
+		wireTags = tags.Tags{}
+	}
+	if err := api.AddTwoPartyEndpointTag(wireTags, r.TwoPartyEndpoint); err != nil {
+		wireTags.AddTag(api.TwoPartyEndpointTag(r.TwoPartyEndpoint))
+	}
 
 	pbr.SetUrl(r.URL.String())
 	pbr.SetHealthcheckUrl(r.HealthcheckURL.String())
-	pbr.SetTags(r.Tags.Slice())
+	pbr.SetTags(wireTags.Slice())
 	pbr.SetEvidence(r.Evidence.MarshalProto())
 
 	return pbr
@@ -153,6 +163,11 @@ func (r *RoutingInfo) UnmarshalProto(pbr *pb.RoutingInfo) error {
 		return errors.New("requires at least one tag, got none")
 	}
 
+	twoPartyEndpoint, err := api.ExtractTwoPartyEndpoint(tagslist)
+	if err != nil {
+		return err
+	}
+
 	var evidence ev.SignedEvidenceList
 	err = evidence.UnmarshalProto(pbr.GetEvidence())
 	if err != nil {
@@ -161,6 +176,7 @@ func (r *RoutingInfo) UnmarshalProto(pbr *pb.RoutingInfo) error {
 
 	r.URL = *nodeURL
 	r.HealthcheckURL = *healthURL
+	r.TwoPartyEndpoint = twoPartyEndpoint
 	r.Tags = tagslist
 	r.Evidence = evidence
 

@@ -70,9 +70,10 @@ func (r *routingSet) queryComputeManifests(q *api.ComputeManifestRequest) api.Co
 
 		if node.Tags.ContainsAll(q.Tags) {
 			list = append(list, api.ComputeManifest{
-				ID:       id,
-				Tags:     maps.Clone(node.Tags),
-				Evidence: node.Evidence.Clone(),
+				ID:               id,
+				Tags:             maps.Clone(node.Tags),
+				TwoPartyEndpoint: node.TwoPartyEndpoint,
+				Evidence:         node.Evidence.Clone(),
 			})
 		}
 	}

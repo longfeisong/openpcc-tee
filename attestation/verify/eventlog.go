@@ -77,7 +77,49 @@ func EventLog(
 	return nil
 }
 
+func EventLogPCRsOnly(
+	_ context.Context,
+	_ *rsa.PublicKey,
+	expectedPcr []register.MR,
+	eventLogEvidence *ev.SignedEvidencePiece,
+	allowDisabledSecureBoot bool,
+) error {
+	rawEvents, secureBoot, err := getRawEventsAndSecureBootState(eventLogEvidence)
+	if err != nil {
+		return fmt.Errorf("failed to get raw events: %w", err)
+	}
+
+	if secureBoot == nil {
+		return errors.New("failed to verify event log: secure boot state is missing")
+	}
+	if !secureBoot.Enabled && !allowDisabledSecureBoot {
+		return errors.New("failed to verify event log: secure boot is not enabled")
+	}
+
+	for _, pcr := range expectedPcr {
+		idx := pcr.Idx()
+		if idx < 0 || idx > math.MaxUint32 {
+			return fmt.Errorf("pcr index %d is out of range for uint32", idx)
+		}
+		if idx == ModelHashPCRIndex {
+			// skip model hash PCR, since the event log only contains entries for
+			// PCR extensions made by firmware
+			continue
+		}
+		checksum := calculateEventLogChecksum(pcr.DgstAlg(), rawEvents, uint32(idx))
+		if !bytes.Equal(checksum, pcr.Dgst()) {
+			return fmt.Errorf("pcr %d does not match, expected %s, got %s", pcr.Idx(), hex.EncodeToString(pcr.Dgst()), hex.EncodeToString(checksum))
+		}
+	}
+
+	return nil
+}
+
 func getRawEventsAndSecureBootState(evidencePiece *ev.SignedEvidencePiece) ([]*pb.Event, *pb.SecureBootState, error) {
+	if evidencePiece == nil {
+		return nil, nil, errors.New("no event log evidence provided")
+	}
+
 	firmwareLogState := pb.FirmwareLogState{}
 
 	err := proto.Unmarshal(evidencePiece.Data, &firmwareLogState)

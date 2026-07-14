@@ -32,6 +32,7 @@ import (
 	ev "github.com/openpcc/openpcc/attestation/evidence"
 	"github.com/openpcc/openpcc/httpfmt"
 	"github.com/openpcc/openpcc/otel/otelutil"
+	"github.com/openpcc/openpcc/router/api"
 	"github.com/openpcc/openpcc/tags"
 )
 
@@ -46,6 +47,8 @@ type Config struct {
 	NodeTargetURL string `yaml:"node_target_url"`
 	// NodeHealthcheckURL is the healthcheck URL that the router should use to know that the node is up
 	NodeHealthcheckURL string `yaml:"node_healthcheck_url"`
+	// TwoPartyEndpointURL is the base URL where this node accepts two-party protocol calls.
+	TwoPartyEndpointURL string `yaml:"two_party_endpoint_url"`
 	// RouterBaseURL is the url of the router, where we should register
 	RouterBaseURL string `yaml:"router_base_url"`
 	// HeartbeatInterval determines how much time is between heartbeat requests.
@@ -102,6 +105,17 @@ func New(id uuid.UUID, cfg *Config, evidence ev.SignedEvidenceList) (*Client, er
 	ri.HealthcheckURL, err = parseAbsoluteURL(cfg.NodeHealthcheckURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid node healthcheck url: %w", err)
+	}
+
+	if cfg.TwoPartyEndpointURL != "" {
+		twoPartyEndpoint, err := parseAbsoluteURL(cfg.TwoPartyEndpointURL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid two-party endpoint url: %w", err)
+		}
+		ri.TwoPartyEndpoint = twoPartyEndpoint.String()
+		if err := api.AddTwoPartyEndpointTag(ri.Tags, ri.TwoPartyEndpoint); err != nil {
+			return nil, fmt.Errorf("invalid two-party endpoint tag: %w", err)
+		}
 	}
 
 	var routerBaseURL *url.URL

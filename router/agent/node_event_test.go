@@ -223,6 +223,24 @@ func TestRoutingInfoMarshalUnmarshalProto(t *testing.T) {
 		require.Equal(t, want, got)
 	})
 
+	t.Run("ok, two-party endpoint tag", func(t *testing.T) {
+		evidence := newEvidenceList()
+
+		pbreg := &pb.RoutingInfo{}
+		pbreg.SetUrl("http://localhost/test")
+		pbreg.SetHealthcheckUrl("http://localhost/_health")
+		pbreg.SetTags([]string{"llm", "model=llama3.2:1b", "twopc-endpoint=http://localhost:3700"})
+		pbreg.SetEvidence(evidence.MarshalProto())
+
+		got := &agent.RoutingInfo{}
+		err := got.UnmarshalProto(pbreg)
+		require.NoError(t, err)
+		require.Equal(t, "http://localhost:3700", got.TwoPartyEndpoint)
+
+		pbreg = got.MarshalProto()
+		require.Contains(t, pbreg.GetTags(), "twopc-endpoint=http://localhost:3700")
+	})
+
 	failTests := map[string]func(*pb.RoutingInfo){
 		"fail, invalid URL": func(pbr *pb.RoutingInfo) {
 			pbr.SetUrl("://://")

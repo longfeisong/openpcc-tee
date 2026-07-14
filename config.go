@@ -39,6 +39,26 @@ const (
 	IdentityPolicySourceUnsafeRemote
 )
 
+// ExperimentalVerifierConfig contains explicit opt-ins for research-only
+// verifier behavior that weakens production attestation binding.
+type ExperimentalVerifierConfig struct {
+	// AllowUnboundQEMUTPMAK accepts a QEMU TPM AK TPMT public evidence piece
+	// when the VM provides a regular SEV-SNP report instead of an SVSM extended
+	// report.
+	AllowUnboundQEMUTPMAK bool `yaml:"allow_unbound_qemu_tpm_ak"`
+	// AllowMissingImageManifest skips signed image manifest verification and
+	// verifies the event log by PCR replay only.
+	AllowMissingImageManifest bool `yaml:"allow_missing_image_manifest"`
+	// AllowDisabledSecureBoot permits PCR replay verification when firmware
+	// reports Secure Boot as disabled. This is useful for plain QEMU OVMF
+	// research VMs, but should not be used for production security claims.
+	AllowDisabledSecureBoot bool `yaml:"allow_disabled_secure_boot"`
+	// AllowMissingEventLog skips event-log verification when direct-kernel QEMU
+	// boot does not produce GRUB/SecureBoot measurements parseable by the
+	// production event-log extractor.
+	AllowMissingEventLog bool `yaml:"allow_missing_event_log"`
+}
+
 // Config allows for configuration of clients via YAML files.
 type Config struct {
 	// APIKey is the CONFSEC API Key
@@ -73,6 +93,11 @@ type Config struct {
 	// available to be used immediately.
 	ConcurrentRequestsTarget int `yaml:"concurrent_requests_target"`
 
+	// DisablePayments disables wallet creation and all payment handling in the client.
+	// When enabled, the client still performs node discovery and encrypted routing,
+	// but it skips credit acquisition, settlement, and refund processing.
+	DisablePayments bool `yaml:"disable_payments"`
+
 	// TransparencyVerifier is the configuration for the sigstore bundle verifier.
 	TransparencyVerifier transparency.VerifierConfig `yaml:"verify"`
 
@@ -82,6 +107,18 @@ type Config struct {
 
 	// TransparencyIdentityPolicy is the identity policy used to verify the remote config returned by the auth service.
 	TransparencyIdentityPolicy *transparency.IdentityPolicy `yaml:"remote_config_identity_policy"`
+
+	// ExperimentalVerifier enables research-only verifier behavior. Keep all
+	// fields false for production security claims.
+	ExperimentalVerifier ExperimentalVerifierConfig `yaml:"experimental_verifier"`
+
+	// AttestationServerURL enables remote attestation. When set, clients send
+	// compute manifests to this service instead of verifying evidence in-process.
+	AttestationServerURL string `yaml:"attestation_server_url"`
+
+	// AttestationServerPublicKeyHex is the ed25519 public key used to verify
+	// signed attestation decisions returned by AttestationServerURL.
+	AttestationServerPublicKeyHex string `yaml:"attestation_server_public_key_hex"`
 
 	// WalletCloseTimeout is the maximum amount of time the client will wait for the wallet to close.
 	WalletCloseTimeout time.Duration `yaml:"wallet_close_timeout"`
@@ -105,6 +142,7 @@ func DefaultConfig() Config {
 		MaxPrefetchedCandidateNodes:      3,
 		DefaultRequestParams:             DefaultRequestParams(),
 		ConcurrentRequestsTarget:         2,
+		DisablePayments:                  false,
 		TransparencyIdentityPolicySource: IdentityPolicySourceConfigured,
 		WalletCloseTimeout:               90 * time.Second,
 	}
